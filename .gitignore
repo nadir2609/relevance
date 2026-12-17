@@ -1,0 +1,10 @@
+.venv/
+data/
+models/
+runs/
+tools/
+hf/
+*.log
+results.tsv
+subs/
+.claude/
