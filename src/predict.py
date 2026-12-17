@@ -1,0 +1,29 @@
+"""Inference: python src/predict.py --members xl0,mm0,... [--linear 0.3] [--thr T] --out name.csv [--dev cpu]
+Every test row is scored independently from its own headline; nothing is fitted on test.csv."""
+import argparse
+from train import *
+import joblib
+def lg(p): p=np.clip(p,1e-4,1-1e-4); return np.log(p/(1-p))
+def load_member(tag,dev):
+    from transformers import AutoConfig
+    ck=torch.load(os.path.join(ROOT,'runs',f'full_{tag}.pt'),weights_only=False,map_location='cpu'); a=ck['args']; path=os.path.join(ROOT,'models',a['model'])
+    cfg=AutoConfig.from_pretrained(path); cfg.vocab_size=len(ck['keep']); enc=AutoModel.from_config(cfg,dtype=torch.float32); net=Net(enc,cfg.hidden_size)
+    net.load_state_dict({k:v.float() if v.is_floating_point() else v for k,v in ck['state'].items()}); return net.to(dev).eval(),AutoTokenizer.from_pretrained(path),ck['keep'],a
+def main():
+    A=argparse.ArgumentParser(); a=A.add_argument; a('--members'); a('--weights',default=''); a('--linear',type=float,default=0); a('--thr',type=float,default=.4); a('--out'); a('--dev',default='cuda'); a('--nocache',action='store_true'); c=A.parse_args()
+    te=pd.read_csv(os.path.join(D,'test.csv')); ms=c.members.split(','); ws=[float(x) for x in c.weights.split(',')] if c.weights else [1.]*len(ms); z=0; npar=0; t0=time.time()
+    for m,w in zip(ms,ws):
+        cp=os.path.join(ROOT,'runs',f'test_{m}.npy'); meta=cp+'.n'
+        if os.path.exists(cp) and not c.nocache: p=np.load(cp); n=int(open(meta).read())
+        else:
+            net,tok,keep,ar=load_member(m,c.dev); n=sum(x.numel() for x in net.parameters())
+            tx=(te.title.map(soft_lower) if ar['lower'] else te.title.astype(str)).tolist(); p=predict(net,encode(tok,tx,keep,ar['maxlen']),tok.pad_token_id,c.dev,256 if c.dev=='cuda' else 64)
+            if not c.nocache: np.save(cp,p); open(meta,'w').write(str(n))
+            del net; torch.cuda.empty_cache()
+        npar+=n; z=z+w*lg(p); print(m,f'{n/1e6:.1f}M',f'pos@.5={(p>.5).mean():.3f}',flush=True)
+    z=z/sum(ws)
+    if c.linear:
+        lp=np.load(os.path.join(ROOT,'runs','test_linear.npy')); npar+=600000*2; z=(1-c.linear)*z+c.linear*lg(lp)
+    assert npar<1e9,npar; p=1/(1+np.exp(-z)); lab=(p>c.thr).astype(int)
+    pd.DataFrame(dict(id=te.id,label=lab)).to_csv(os.path.join(ROOT,'subs',c.out),index=False); print(f'params={npar/1e6:.0f}M thr={c.thr} pos={lab.mean():.4f} sec={time.time()-t0:.0f} ->',c.out)
+if __name__=='__main__': main()

@@ -37,11 +37,18 @@ def predict(net,ids,pad,dev,bs=256):
 def report(tag,u,p,**k):
     y=(u.y>.5).values; w=u.w.values; tw,fw=best_threshold(y,p,w); tu,fu=best_threshold(y,p); pf=[best_threshold(y[(u.f==f).values],p[(u.f==f).values],w[(u.f==f).values])[1] for f in HOLD]
     print(f'RESULT {tag} weighted={fw:.4f}@{tw:.2f} unweighted={fu:.4f}@{tu:.2f} mean={(fw+fu)/2:.4f} folds={pf[0]:.4f}/{pf[1]:.4f} '+' '.join(f'{a}={b}' for a,b in k.items()),flush=True); return (fw+fu)/2
+def targets(u,c):
+    y=u.y.values.astype(np.float32).copy()
+    if c.knn:   # y <- (own label + k*neighbour mean)/(1+k), k grows with neighbour mass up to c.knn
+        n=np.load(os.path.join(D,f'knn_{c.split}.npy')); k=c.knn*np.minimum(1,n[:,1]/2); y=(y+k*n[:,0])/(1+k)
+    if c.soft:  # out-of-fold teacher probabilities, aligned with uniq.pkl
+        q=np.load(os.path.join(ROOT,'runs',c.soft)); y=(1-c.alpha)*y+c.alpha*q
+    return y.astype(np.float32)
 def main():
     A=argparse.ArgumentParser(); a=A.add_argument
     a('--model',default='mdeberta-v3-base'); a('--epochs',type=float,default=2); a('--lr',type=float,default=3e-5); a('--bs',type=int,default=32); a('--maxlen',type=int,default=48)
     a('--llrd',type=float,default=.9); a('--wpow',type=float,default=.5); a('--seed',type=int,default=0); a('--split',default='hold'); a('--lower',type=int,default=0); a('--tag',default='')
-    a('--smooth',type=float,default=0); a('--wd',type=float,default=.01); a('--frac',type=float,default=1); a('--ema',type=float,default=0); a('--ckpt',type=int,default=0)
+    a('--smooth',type=float,default=0); a('--wd',type=float,default=.01); a('--frac',type=float,default=1); a('--ema',type=float,default=0); a('--ckpt',type=int,default=0); a('--init',default=''); a('--save',type=int,default=0); a('--knn',type=float,default=0); a('--soft',default=''); a('--alpha',type=float,default=.5)
     c=A.parse_args(); tag=c.tag or f'{c.model}_s{c.seed}'; print(vars(c),flush=True)
     random.seed(c.seed); np.random.seed(c.seed); torch.manual_seed(c.seed); torch.backends.cuda.matmul.allow_tf32=True; rng=np.random.RandomState(c.seed)
     u=load_unique(); path=os.path.join(ROOT,'models',c.model); tok=AutoTokenizer.from_pretrained(path); tx=(u.title.map(soft_lower) if c.lower else u.title.astype(str)).tolist()
@@ -56,7 +63,10 @@ def main():
         tri=np.where(np.load(cache))[0]; vai=np.where(u.f.isin(HOLD))[0]
     else: tri=np.arange(len(u)); vai=np.array([],int)
     if c.frac<1: tri=rng.permutation(tri)[:int(len(tri)*c.frac)]
-    enc=AutoModel.from_pretrained(path,dtype=torch.float32); prune(enc,keep); H=enc.config.hidden_size
+    enc=AutoModel.from_pretrained(path,dtype=torch.float32); prune(enc,keep)
+    if c.init:
+        ck=torch.load(os.path.join(ROOT,'runs',c.init),weights_only=False); assert (ck['keep']==keep).all(); print('init',enc.load_state_dict({k:v.float() if v.is_floating_point() else v for k,v in ck['enc'].items()},strict=False))
+    H=enc.config.hidden_size
     if c.ckpt: enc.gradient_checkpointing_enable()
     net=Net(enc,H).cuda(); print('train',len(tri),'val',len(vai),'vocab',len(keep),'params(M)',sum(p.numel() for p in net.parameters())/1e6,flush=True)
     NL=enc.config.num_hidden_layers; gs={}
@@ -65,7 +75,7 @@ def main():
         gs.setdefault((d,p.ndim>1),[]).append(p)
     lrs=[c.lr*(c.llrd**d)*(3 if d==0 else 1) for d,_ in gs]
     opt=torch.optim.AdamW([dict(params=v,lr=l,weight_decay=c.wd if k[1] else 0) for (k,v),l in zip(gs.items(),lrs)],fused=True)
-    tids=[ids[i] for i in tri]; Y=u.y.values[tri].astype(np.float32); W=u.w.values[tri].astype(np.float32)**c.wpow; W/=W.mean()
+    tids=[ids[i] for i in tri]; Y=targets(u,c)[tri].astype(np.float32); W=u.w.values[tri].astype(np.float32)**c.wpow; W/=W.mean()
     total=int(len(tri)/c.bs*c.epochs); wu=int(.08*total); step=0; t0=time.time(); run=0; ema=None
     sch=torch.optim.lr_scheduler.LambdaLR(opt,lambda s:s/max(1,wu) if s<wu else .02+.98*.5*(1+math.cos(math.pi*(s-wu)/max(1,total-wu))))
     while step<total:
@@ -81,6 +91,6 @@ def main():
     if len(vai):
         p=predict(net,[ids[i] for i in vai],pad,'cuda'); np.save(os.path.join(ROOT,'runs',f'val_{tag}.npy'),p); s=report(tag,u.iloc[vai],p,mins=round((time.time()-t0)/60,1))
         with open(os.path.join(ROOT,'results.tsv'),'a') as f: f.write(f'{tag}\t{s:.5f}\t{torch.cuda.max_memory_allocated()/1e9:.1f}\t{json.dumps(vars(c))}\n')
-    else:
-        torch.save(dict(state={k:v.half() if v.is_floating_point() else v for k,v in net.state_dict().items()},keep=keep,args=vars(c)),os.path.join(ROOT,'runs',f'full_{tag}.pt')); print('SAVED',tag,flush=True)
+    if c.save or not len(vai):
+        torch.save(dict(state={k:v.half() if v.is_floating_point() else v for k,v in net.state_dict().items()},keep=keep,args=vars(c)),os.path.join(ROOT,'runs',f'{c.split}_{tag}.pt')); print('SAVED',tag,flush=True)
 if __name__=='__main__': main()
