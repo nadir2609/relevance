@@ -23,7 +23,7 @@ Multilingual encoders are mostly vocabulary embeddings, so each one is pruned to
 |---|---|---|---|
 | ens5_t28.csv | xl0, xl1, mm0, mm1, linear (932M) | 0.28 | 0.83978 |
 | ens4_t27.csv | xl0, mm0, mm1, linear (597M) | 0.27 | 0.83969 |
-<!-- MORE -->
+| ens5md_t28.csv | xl0, xl1, mm1, md0, linear (913M) | 0.28 | 0.83908 |
 
 ## Reproduce
 ```bash
@@ -79,4 +79,10 @@ Tried and rejected: neighbour-smoothed labels, lower-casing.
 
 ## Environment and runtime
 Windows 11, Python 3.12, RTX 5060 8 GB, i5-14400F. Training: 15–22 min per encoder normally (xl1 took 48 min with GPU memory nearly full).
-<!-- CPU -->
+
+CPU inference, measured on the i5-14400F with nothing else running, first 2,000 test rows, ens5 (932M):
+- peak RAM 4.7 GB (limit 10 GB); members are loaded one at a time;
+- 606 s without de-duplication, about 3.3 rows/s;
+- labels match the GPU run on 1,999 of 2,000 rows (floating-point differences at the threshold).
+
+Only 28,759 of the 45,808 test headlines are distinct, so `predict.py` computes each distinct headline once. This does not change any prediction (checked: 0 of 45,808 labels differ). Estimated full CPU run: about 2.5 hours, extrapolated from the figures above, not measured end to end. On the GPU it takes under 2 minutes. int8 quantisation doubled the speed but flipped 4-11% of labels, so it is not used.

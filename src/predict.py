@@ -17,7 +17,8 @@ def main():
         if os.path.exists(cp) and not c.nocache: p=np.load(cp); n=int(open(meta).read())
         else:
             net,tok,keep,ar=load_member(m,c.dev); n=sum(x.numel() for x in net.parameters())
-            tx=(te.title.map(soft_lower) if ar['lower'] else te.title.astype(str)).tolist(); p=predict(net,encode(tok,tx,keep,ar['maxlen']),pad_of(tok,keep),c.dev,256 if c.dev=='cuda' else 64)
+            tx=(te.title.map(soft_lower) if ar['lower'] else te.title.astype(str)).tolist(); uq=sorted(set(tx)); ix={t:i for i,t in enumerate(uq)}   # a repeated headline is computed once; its score depends only on its own text
+            p=predict(net,encode(tok,uq,keep,ar['maxlen']),pad_of(tok,keep),c.dev,256 if c.dev=='cuda' else 64)[[ix[t] for t in tx]]
             if not c.nocache: np.save(cp,p); open(meta,'w').write(str(n))
             del net; torch.cuda.empty_cache()
         npar+=n; z=z+w*lg(p); print(m,f'{n/1e6:.1f}M',f'pos@.5={(p>.5).mean():.3f}',flush=True)
