@@ -8,3 +8,5 @@ hf/
 results.tsv
 subs/
 .claude/
+__pycache__/
+*.pyc
