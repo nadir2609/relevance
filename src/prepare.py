@@ -4,6 +4,7 @@ import re, numpy as np, pandas as pd, os, sys
 from sklearn.metrics import f1_score
 os.environ['USE_HUB_KERNELS']='NO'; os.environ['HF_HUB_OFFLINE']='1'; os.environ['TOKENIZERS_PARALLELISM']='true'
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); D=os.path.join(ROOT,'data')
+for _d in ('data','runs','subs','models'): os.makedirs(os.path.join(ROOT,_d),exist_ok=True)
 SEED=42; NF=8
 def norm(s):
     s=str(s).replace('İ','i').replace('I','ı').lower()
