@@ -53,6 +53,14 @@ def predict(net,ids,pad,dev,bs=256):
 def report(tag,u,p,**k):
     y=(u.y>.5).values; w=u.w.values; tw,fw=best_threshold(y,p,w); tu,fu=best_threshold(y,p); pf=[best_threshold(y[(u.f==f).values],p[(u.f==f).values],w[(u.f==f).values])[1] for f in HOLD]
     print(f'RESULT {tag} weighted={fw:.4f}@{tw:.2f} unweighted={fu:.4f}@{tu:.2f} mean={(fw+fu)/2:.4f} folds={pf[0]:.4f}/{pf[1]:.4f} '+' '.join(f'{a}={b}' for a,b in k.items()),flush=True); return (fw+fu)/2
+def hold_train_idx(u,rebuild=False):
+    """training rows for --split hold: not in the holdout folds and no near-duplicate in them (built once, cached)"""
+    cache=os.path.join(D,'purge_hold.npy')
+    if os.path.exists(cache) and not rebuild: return np.where(np.load(cache))[0]
+    from purge import purge_mask
+    v=u.copy(); v['f']=np.where(v.f.isin(HOLD),0,1); m=purge_mask(v,0,.5)
+    if not rebuild: np.save(cache,m)
+    return np.where(m)[0]
 def targets(u,c):
     y=u.y.values.astype(np.float32).copy()
     if c.knn:   # y <- (own label + k*neighbour mean)/(1+k), k grows with neighbour mass up to c.knn
@@ -72,11 +80,7 @@ def main():
     keep=np.array(sorted(set(np.where(cnt>0)[0])|base_keep(tok))); pad=pad_of(tok,keep); assert is_dec(c.model) or pad==tok.pad_token_id
     ids=encode(tok,tx,keep,c.maxlen)
     if c.split=='hold':
-        cache=os.path.join(D,'purge_hold.npy')
-        if not os.path.exists(cache):
-            from purge import purge_mask
-            v=u.copy(); v['f']=np.where(v.f.isin(HOLD),0,1); np.save(cache,purge_mask(v,0,.5))
-        tri=np.where(np.load(cache))[0]; vai=np.where(u.f.isin(HOLD))[0]
+        tri=hold_train_idx(u); vai=np.where(u.f.isin(HOLD))[0]
     else: tri=np.arange(len(u)); vai=np.array([],int)
     if c.frac<1: tri=rng.permutation(tri)[:int(len(tri)*c.frac)]
     dec=is_dec(c.model); enc=AutoModel.from_pretrained(path,dtype=torch.bfloat16 if dec else torch.float32); prune(enc,keep)

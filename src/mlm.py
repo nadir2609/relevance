@@ -7,7 +7,7 @@ def main():
     random.seed(c.seed); np.random.seed(c.seed); torch.manual_seed(c.seed); rng=np.random.RandomState(c.seed)
     u=load_unique(); path=os.path.join(ROOT,'models',c.model); tok=AutoTokenizer.from_pretrained(path); tx=(u.title.map(soft_lower) if c.lower else u.title.astype(str)).tolist()
     raw=tok(tx,truncation=True,max_length=48)['input_ids']; cnt=np.bincount(np.concatenate([np.array(r) for r in raw]),minlength=len(tok)); keep=np.array(sorted(set(np.where(cnt>0)[0])|set(range(5))|set(tok.all_special_ids)))
-    ids=encode(tok,tx,keep,48); tri=np.where(np.load(os.path.join(D,'purge_hold.npy')))[0] if c.split=='hold' else np.arange(len(u)); ids=[ids[i] for i in tri]
+    ids=encode(tok,tx,keep,48); tri=hold_train_idx(u) if c.split=='hold' else np.arange(len(u)); ids=[ids[i] for i in tri]
     mask=int(np.where(keep==tok.mask_token_id)[0][0]); sp=torch.tensor([int(np.where(keep==s)[0][0]) for s in set(tok.all_special_ids)]).cuda(); pad=tok.pad_token_id
     M=AutoModelForMaskedLM.from_pretrained(path,dtype=torch.float32); rob='roberta' in c.model; enc=M.roberta if rob else M.model
     dec=M.lm_head.decoder if rob else M.decoder; bias=nn.Parameter(dec.bias.data[keep].clone()); prune(enc,keep)
