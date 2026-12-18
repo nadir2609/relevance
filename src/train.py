@@ -7,17 +7,33 @@ from transformers import AutoModel,AutoTokenizer
 HOLD=(2,5)
 def soft_lower(s): return re.sub(r'\s+',' ',str(s).replace('İ','i').replace('I','ı').lower() if not re.search('[а-яА-Я]',str(s)) else str(s).lower()).strip()
 class Net(nn.Module):
-    def __init__(s,enc,h,drop=.1):
-        super().__init__(); s.enc=enc; s.drop=nn.Dropout(drop); s.fc=nn.Linear(2*h,1)
+    def __init__(s,enc,h,drop=.1,dec=False):
+        super().__init__(); s.enc=enc; s.drop=nn.Dropout(drop); s.fc=nn.Linear(2*h,1); s.dec=dec
     def forward(s,ids,mask):
         x=s.enc(input_ids=ids,attention_mask=mask).last_hidden_state.float(); m=mask.unsqueeze(-1).float()
-        return s.fc(s.drop(torch.cat([x[:,0],(x*m).sum(1)/m.sum(1)],-1))).squeeze(-1)
+        first=x[torch.arange(len(x),device=x.device),mask.sum(1)-1] if s.dec else x[:,0]   # decoders: last real token (eos)
+        return s.fc(s.drop(torch.cat([first,(x*m).sum(1)/m.sum(1)],-1))).squeeze(-1)
 def prune(enc,keep):
     e=enc.get_input_embeddings(); n=nn.Embedding(len(keep),e.embedding_dim,padding_idx=e.padding_idx)
     n.weight.data.copy_(e.weight.data[keep]); enc.set_input_embeddings(n); enc.config.vocab_size=len(keep)
+def is_dec(name): return 'Qwen' in name
+def tokenize(tok,texts,maxlen):
+    r=tok(texts,truncation=True,max_length=maxlen)['input_ids']
+    return [x+[tok.eos_token_id] for x in r] if tok.eos_token_id is not None and getattr(tok,'_dec',False) else r
 def encode(tok,texts,keep,maxlen):
-    enc=tok(texts,truncation=True,max_length=maxlen)['input_ids']; mp=np.full(max(len(tok),int(max(keep))+1),-1); mp[keep]=np.arange(len(keep))
-    unk=mp[tok.unk_token_id]; return [[int(mp[i]) if mp[i]>=0 else int(unk) for i in r] for r in enc]
+    enc=tokenize(tok,texts,maxlen); mp=np.full(max(len(tok),int(max(keep))+1),-1); mp[keep]=np.arange(len(keep))
+    if tok.unk_token_id is not None:
+        unk=mp[tok.unk_token_id]; return [[int(mp[i]) if mp[i]>=0 else int(unk) for i in r] for r in enc]
+    def back(i):   # byte-level BPE: split an unseen merged token into its byte tokens (always kept)
+        return [int(mp[tok.convert_tokens_to_ids(ch)]) for ch in tok.convert_ids_to_tokens(int(i))]
+    return [[x for i in r for x in ([int(mp[i])] if mp[i]>=0 else back(i))] for r in enc]
+def pad_of(tok,keep): return int(np.searchsorted(keep,tok.pad_token_id))
+def byte_chars():
+    bs=list(range(33,127))+list(range(161,173))+list(range(174,256)); cs=bs[:]; n=0
+    for b in range(256):
+        if b not in bs: bs.append(b); cs.append(256+n); n+=1
+    return [chr(c) for c in cs]
+def base_keep(tok): return set(range(5))|set(tok.all_special_ids)|(set(tok.convert_tokens_to_ids(byte_chars())) if getattr(tok,'_dec',False) else set())
 def batches(ids,bs,rng=None):
     L=np.array([len(x) for x in ids])
     if rng is None: o=np.argsort(-L,kind='stable'); return [o[i:i+bs] for i in range(0,len(o),bs)]
@@ -48,12 +64,12 @@ def main():
     A=argparse.ArgumentParser(); a=A.add_argument
     a('--model',default='mdeberta-v3-base'); a('--epochs',type=float,default=2); a('--lr',type=float,default=3e-5); a('--bs',type=int,default=32); a('--maxlen',type=int,default=48)
     a('--llrd',type=float,default=.9); a('--wpow',type=float,default=.5); a('--seed',type=int,default=0); a('--split',default='hold'); a('--lower',type=int,default=0); a('--tag',default='')
-    a('--smooth',type=float,default=0); a('--wd',type=float,default=.01); a('--frac',type=float,default=1); a('--ema',type=float,default=0); a('--ckpt',type=int,default=0); a('--init',default=''); a('--save',type=int,default=0); a('--knn',type=float,default=0); a('--soft',default=''); a('--alpha',type=float,default=.5)
+    a('--smooth',type=float,default=0); a('--wd',type=float,default=.01); a('--frac',type=float,default=1); a('--ema',type=float,default=0); a('--ckpt',type=int,default=0); a('--init',default=''); a('--lora',type=int,default=32); a('--save',type=int,default=0); a('--knn',type=float,default=0); a('--soft',default=''); a('--alpha',type=float,default=.5)
     c=A.parse_args(); tag=c.tag or f'{c.model}_s{c.seed}'; print(vars(c),flush=True)
     random.seed(c.seed); np.random.seed(c.seed); torch.manual_seed(c.seed); torch.backends.cuda.matmul.allow_tf32=True; rng=np.random.RandomState(c.seed)
-    u=load_unique(); path=os.path.join(ROOT,'models',c.model); tok=AutoTokenizer.from_pretrained(path); tx=(u.title.map(soft_lower) if c.lower else u.title.astype(str)).tolist()
-    raw=tok(tx,truncation=True,max_length=c.maxlen)['input_ids']; cnt=np.bincount(np.concatenate([np.array(r) for r in raw]),minlength=len(tok)); pad=tok.pad_token_id
-    keep=np.array(sorted(set(np.where(cnt>0)[0])|set(range(5))|set(tok.all_special_ids))); assert keep[pad]==pad
+    u=load_unique(); path=os.path.join(ROOT,'models',c.model); tok=AutoTokenizer.from_pretrained(path); tok._dec=is_dec(c.model); tx=(u.title.map(soft_lower) if c.lower else u.title.astype(str)).tolist()
+    raw=tokenize(tok,tx,c.maxlen); cnt=np.bincount(np.concatenate([np.array(r) for r in raw]),minlength=len(tok)); pad=None
+    keep=np.array(sorted(set(np.where(cnt>0)[0])|base_keep(tok))); pad=pad_of(tok,keep); assert is_dec(c.model) or pad==tok.pad_token_id
     ids=encode(tok,tx,keep,c.maxlen)
     if c.split=='hold':
         cache=os.path.join(D,'purge_hold.npy')
@@ -63,14 +79,18 @@ def main():
         tri=np.where(np.load(cache))[0]; vai=np.where(u.f.isin(HOLD))[0]
     else: tri=np.arange(len(u)); vai=np.array([],int)
     if c.frac<1: tri=rng.permutation(tri)[:int(len(tri)*c.frac)]
-    enc=AutoModel.from_pretrained(path,dtype=torch.float32); prune(enc,keep)
+    dec=is_dec(c.model); enc=AutoModel.from_pretrained(path,dtype=torch.bfloat16 if dec else torch.float32); prune(enc,keep)
     if c.init:
         ck=torch.load(os.path.join(ROOT,'runs',c.init),weights_only=False); assert (ck['keep']==keep).all(); print('init',enc.load_state_dict({k:v.float() if v.is_floating_point() else v for k,v in ck['enc'].items()},strict=False))
     H=enc.config.hidden_size
     if c.ckpt: enc.gradient_checkpointing_enable()
-    net=Net(enc,H).cuda(); print('train',len(tri),'val',len(vai),'vocab',len(keep),'params(M)',sum(p.numel() for p in net.parameters())/1e6,flush=True)
+    if dec:
+        from peft import LoraConfig,get_peft_model
+        enc=get_peft_model(enc,LoraConfig(r=c.lora,lora_alpha=2*c.lora,lora_dropout=.05,target_modules=['q_proj','k_proj','v_proj','o_proj','gate_proj','up_proj','down_proj']))
+    net=Net(enc,H,dec=dec).cuda(); print('train',len(tri),'val',len(vai),'vocab',len(keep),'params(M)',sum(p.numel() for p in net.parameters())/1e6,flush=True)
     NL=enc.config.num_hidden_layers; gs={}
     for n,p in net.named_parameters():
+        if not p.requires_grad: continue
         m=re.search(r'layers?\.(\d+)\.',n); d=0 if n.startswith('fc') else (NL-int(m.group(1)) if m else (NL+1 if 'embed' in n else 1))
         gs.setdefault((d,p.ndim>1),[]).append(p)
     lrs=[c.lr*(c.llrd**d)*(3 if d==0 else 1) for d,_ in gs]
@@ -91,6 +111,7 @@ def main():
     if len(vai):
         p=predict(net,[ids[i] for i in vai],pad,'cuda'); np.save(os.path.join(ROOT,'runs',f'val_{tag}.npy'),p); s=report(tag,u.iloc[vai],p,mins=round((time.time()-t0)/60,1))
         with open(os.path.join(ROOT,'results.tsv'),'a') as f: f.write(f'{tag}\t{s:.5f}\t{torch.cuda.max_memory_allocated()/1e9:.1f}\t{json.dumps(vars(c))}\n')
+    if dec: net.enc=net.enc.merge_and_unload()
     if c.save or not len(vai):
         torch.save(dict(state={k:v.half() if v.is_floating_point() else v for k,v in net.state_dict().items()},keep=keep,args=vars(c)),os.path.join(ROOT,'runs',f'{c.split}_{tag}.pt')); print('SAVED',tag,flush=True)
 if __name__=='__main__': main()
