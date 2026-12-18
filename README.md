@@ -90,4 +90,6 @@ CPU inference, measured on the i5-14400F with nothing else running, first 2,000 
 - 606 s without de-duplication, about 3.3 rows/s;
 - labels match the GPU run on 1,999 of 2,000 rows (floating-point differences at the threshold).
 
+Final pick 1, ens5x2_t28 (913M), first 600 test rows on CPU: 202 s including model loading, peak RAM 4.75 GB, 0 of 600 labels differ from the submitted file.
+
 Only 28,759 of the 45,808 test headlines are distinct, so `predict.py` computes each distinct headline once. This does not change any prediction (checked: 0 of 45,808 labels differ). Estimated full CPU run: about 2.5 hours, extrapolated from the figures above, not measured end to end. On the GPU it takes under 2 minutes. int8 quantisation doubled the speed but flipped 4-11% of labels, so it is not used.
